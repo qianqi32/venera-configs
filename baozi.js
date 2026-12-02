@@ -10,7 +10,7 @@ class Baozi extends ComicSource {
   minAppVersion = "1.0.0";
 
   // 更新链接
-  url = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/baozi.js";
+  url = "https://cdn.jsdelivr.net/gh/qianqi32/venera-configs@main/baozi.js";
 
   // 运行时解析出的可用线路（首次请求时探测，之后复用）
   _base = null;

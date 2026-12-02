@@ -6,7 +6,7 @@ class ShenqiManga extends ComicSource {
   key = "shenqimanhua";
   version = "1.0.0";
   minAppVersion = "1.0.0";
-  url = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/shenqimanhua.js";
+  url = "https://cdn.jsdelivr.net/gh/qianqi32/venera-configs@main/shenqimanhua.js";
 
   static baseUrl = "https://shenqimanhua.net";
   static TAG = "[神奇漫画]";

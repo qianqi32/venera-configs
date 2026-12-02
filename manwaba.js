@@ -105,7 +105,7 @@ class ManWaBa extends ComicSource {
   minAppVersion = "1.5.0";
 
   // update url
-  url = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/manwaba.js";
+  url = "https://cdn.jsdelivr.net/gh/qianqi32/venera-configs@main/manwaba.js";
 
   // 线路：manwadz.cc（默认，登录/收藏可用）/ manwaxu.cc（内容全但登录 405）/ manwaze.cc（备用）
   // 实际取值由 settings.line 决定，见 init()。

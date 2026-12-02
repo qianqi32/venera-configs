@@ -23,7 +23,7 @@ class Lizimh extends ComicSource {
     key = "lizimh"
     version = "1.0.0"
     minAppVersion = "1.4.0"
-    url = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/lizimh.js"
+    url = "https://cdn.jsdelivr.net/gh/qianqi32/venera-configs@main/lizimh.js"
 
     api = "https://mh.lizimh.net"
     signPrefix = "q2sIObYCp2uBZgCNBlY93J3z67hK0wS"

@@ -8,7 +8,7 @@ class ManWa extends ComicSource {
 
   minAppVersion = "1.5.0"
 
-  url = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/manwa.js"
+  url = "https://cdn.jsdelivr.net/gh/qianqi32/venera-configs@main/manwa.js"
 
   // 可用线路：前四为大陆区，最后为非大陆区
   static LINES = [

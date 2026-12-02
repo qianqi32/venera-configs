@@ -7,7 +7,7 @@ class Pawchive extends ComicSource {
 
     minAppVersion = "1.6.0"
 
-    url = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/pawchive.js"
+    url = "https://cdn.jsdelivr.net/gh/qianqi32/venera-configs@main/pawchive.js"
 
     // 创作者索引由 /creators 一次性返回，数据量很大，只放在内存里缓存。
     _creators = null

@@ -7,7 +7,7 @@ class Pixiv extends ComicSource {
 
     minAppVersion = "1.6.0"
 
-    url = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/pixiv.js"
+    url = "https://cdn.jsdelivr.net/gh/qianqi32/venera-configs@main/pixiv.js"
 
     BASE_API = "https://app-api.pixiv.net"
 

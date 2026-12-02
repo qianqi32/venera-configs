@@ -12,7 +12,7 @@ class Wnacg extends ComicSource {
     minAppVersion = "1.0.0"
 
     // update url
-    url = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/wnacg.js"
+    url = "https://cdn.jsdelivr.net/gh/qianqi32/venera-configs@main/wnacg.js"
 
     // 域名列表。内置当前发布页的线路，刷新域名列表后会被替换
     static domains = [
