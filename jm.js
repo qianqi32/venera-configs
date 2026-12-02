@@ -7,11 +7,11 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.4.0"
+    version = "1.4.1"
 
     minAppVersion = "1.5.0"
 
-    static jmVersion = "2.0.16"
+    static jmVersion = "2.1.14"
 
     static jmPkgName = "com.example.app"
 
@@ -20,14 +20,31 @@ class JM extends ComicSource {
 
     dailyCheckInInProgress = false
 
+    chapterScrambleIds = new Map()
+
     static fallbackServers = [
-        "www.cdntwice.org",
-        "www.cdnsha.org",
-        "www.cdnaspa.cc",
-        "www.cdnntr.cc",
+        "www.cdnutc.club",
+        "www.cdnutc.cc",
+        "www.cdngwc.net",
+        "www.cdngwc.club",
     ];
 
-    static imageUrl = "https://cdn-msp.jmapinodeudzn.net"
+    static apiDomains = [...JM.fallbackServers]
+
+    static fallbackImageHosts = [
+        "https://cdn-msp3.jmapiproxy3.cc",
+        "https://cdn-msp2.jmapiproxy1.cc",
+        "https://cdn-msp.jmapiproxy1.cc",
+        "https://cdn-msp.jmapiproxy2.cc",
+        "https://cdn-msp2.jmapiproxy2.cc",
+        "https://cdn-msp.jmapinodeudzn.net",
+    ]
+
+    static imageUrl = "https://cdn-msp3.jmapiproxy3.cc"
+
+    static dynamicImageHosts = []
+
+    static failedImageHosts = new Set()
 
     static ua = "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36"
 
@@ -35,9 +52,33 @@ class JM extends ComicSource {
         return JM.ua;
     }
 
-    get baseUrl() {
+    getApiDomainList() {
+        return JM.apiDomains && JM.apiDomains.length > 0 ? JM.apiDomains : JM.fallbackServers
+    }
+
+    getOrderedApiDomains() {
+        let domains = this.getApiDomainList()
         let index = parseInt(this.loadSetting('apiDomain')) - 1
-        return `https://${JM.apiDomains[index]}`
+        if (isNaN(index) || index < 0 || index >= domains.length) {
+            index = 0
+        }
+        let ordered = []
+        let pushUnique = (d) => {
+            if (d && !ordered.includes(d)) ordered.push(d)
+        }
+        pushUnique(domains[index])
+        for (let d of domains) pushUnique(d)
+        for (let d of JM.fallbackServers) pushUnique(d)
+        return ordered
+    }
+
+    get baseUrl() {
+        let domains = this.getApiDomainList()
+        let index = parseInt(this.loadSetting('apiDomain')) - 1
+        if (isNaN(index) || index < 0 || index >= domains.length) {
+            index = 0
+        }
+        return `https://${domains[index]}`
     }
 
     get imageUrl() {
@@ -45,11 +86,91 @@ class JM extends ComicSource {
     }
 
     overwriteApiDomains(domains) {
-        if (domains.length != 0) JM.apiDomains = domains
+        if (domains && domains.length != 0) JM.apiDomains = domains
+    }
+
+    normalizeImageHost(host) {
+        if (!host || typeof host !== 'string') return ''
+        let trimmed = host.trim().replace(/\/+$/, '')
+        if (!trimmed) return ''
+        if (!/^https?:\/\//i.test(trimmed)) {
+            trimmed = `https://${trimmed}`
+        }
+        return trimmed
+    }
+
+    registerDynamicImageHost(host) {
+        let normalized = this.normalizeImageHost(host)
+        if (!normalized) return ''
+        if (!JM.dynamicImageHosts.includes(normalized)) {
+            JM.dynamicImageHosts.unshift(normalized)
+        }
+        return normalized
     }
 
     overwriteImgUrl(url) {
-        if (url.length != 0) JM.imageUrl = url
+        let normalized = this.normalizeImageHost(url)
+        if (normalized.length != 0) {
+            JM.imageUrl = normalized
+            JM.failedImageHosts.delete(normalized)
+            this.registerDynamicImageHost(normalized)
+        }
+    }
+
+    parseUrlParts(url) {
+        let match = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)(.*)$/.exec(url)
+        if (!match) {
+            return { origin: '', pathAndQuery: url }
+        }
+        return {
+            origin: match[1].replace(/\/+$/, ''),
+            pathAndQuery: match[2] || '/'
+        }
+    }
+
+    getCandidateImageHosts(preferredOrigin = '') {
+        let healthy = []
+        let failed = []
+        let add = (host) => {
+            let normalized = this.normalizeImageHost(host)
+            if (!normalized) return
+            if (JM.failedImageHosts.has(normalized)) {
+                if (!failed.includes(normalized)) failed.push(normalized)
+            } else {
+                if (!healthy.includes(normalized)) healthy.push(normalized)
+            }
+        }
+        add(preferredOrigin)
+        add(JM.imageUrl)
+        for (let h of JM.dynamicImageHosts) add(h)
+        for (let h of JM.fallbackImageHosts) add(h)
+        return [...healthy, ...failed]
+    }
+
+    markImageHostFailed(host) {
+        let normalized = this.normalizeImageHost(host)
+        if (!normalized) return
+        JM.failedImageHosts.add(normalized)
+        if (JM.imageUrl === normalized) {
+            let nextHealthy = this.getCandidateImageHosts().find((h) => !JM.failedImageHosts.has(h))
+            if (nextHealthy) {
+                JM.imageUrl = nextHealthy
+            }
+        }
+    }
+
+    async probeImageHost(host) {
+        let normalized = this.normalizeImageHost(host)
+        if (!normalized) return false
+        try {
+            let res = await Network.get(`${normalized}/media/users/nopic-.gif?v=0`, this.getImgHeaders())
+            if (res && res.status === 200) {
+                JM.failedImageHosts.delete(normalized)
+                return true
+            }
+        } catch (_) {}
+        JM.failedImageHosts.add(normalized)
+        return false
     }
 
     isNum(str) {
@@ -75,7 +196,7 @@ class JM extends ComicSource {
         if (this.loadSetting("dailyCheckInTask")) {
             this.dailyCheckIn(true)
         }
-        const jmAuthKey = "18comicAPPContent"
+        const jmAuthKey = "185Hcomic3PAPP7R"
         let token = Convert.md5(Convert.encodeUtf8(`${time}${jmAuthKey}`))
 
         return {
@@ -118,7 +239,7 @@ class JM extends ComicSource {
 
     async init() {
         if (this.loadSetting('refreshDomainsOnStart')) await this.refreshApiDomains(false)
-        this.refreshImgUrl(false)
+        await this.refreshImgUrl(false)
     }
 
     /**
@@ -126,25 +247,41 @@ class JM extends ComicSource {
      * @param showConfirmDialog {boolean}
      */
     async refreshApiDomains(showConfirmDialog) {
-        let url = "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt"
+        let urls = [
+            "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
+            "https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt",
+        ]
         let domainSecret = "diosfjckwpqpdfjkvnqQjsik"
         let title = ""
         let message = ""
         let servers = []
         let domains = []
-        let res = null;
-        try {
-            res = await fetch(url, { headers: this.baseHeaders });
-        } catch (error) {
-            res = null;
-        }
-        if (res && res.status === 200) {
-            let data = this.convertData(await res.text(), domainSecret)
-            let json = JSON.parse(data)
-            if (json["Server"]) {
-                title = "Update Success"
-                message = "\n"
-                servers = json["Server"].slice(0, 4)
+        for (let url of urls) {
+            let res = null
+            try {
+                res = await fetch(url, { headers: this.baseHeaders })
+            } catch (error) {
+                res = null
+            }
+            if (res && res.status === 200) {
+                try {
+                    let data = this.convertData(await res.text(), domainSecret)
+                    let json = JSON.parse(data)
+                    if (Array.isArray(json["Server"]) && json["Server"].length > 0) {
+                        title = "Update Success"
+                        message = "\n"
+                        servers = json["Server"].slice(0, 4)
+                        break
+                    } else if (Array.isArray(json["jm3_Server"]) && json["jm3_Server"].length > 0) {
+                        title = "Update Success"
+                        message = "\n"
+                        servers = json["jm3_Server"]
+                            .map((item) => Array.isArray(item) ? item[0] : item)
+                            .filter(Boolean)
+                            .slice(0, 4)
+                        if (servers.length > 0) break
+                    }
+                } catch (_) {}
             }
         }
         if (servers.length === 0) {
@@ -184,16 +321,37 @@ class JM extends ComicSource {
      * @param showMessage {boolean}
      */
     async refreshImgUrl(showMessage) {
-        let index = this.loadSetting('imageStream')
-        let res = await this.get(
-            `${this.baseUrl}/setting?app_img_shunt=${index}&express=`
-        )
-        let setting = JSON.parse(res)
-        if (setting["img_host"]) {
-            if (showMessage) {
-                UI.showMessage(`Image Stream ${index}:\n${setting["img_host"]}`)
+        let index = this.loadSetting('imageStream') || '1'
+        let dynamicHosts = []
+        try {
+            let res = await this.get(
+                `${this.baseUrl}/setting?app_img_shunt=${index}&express=`
+            )
+            let setting = JSON.parse(res)
+            if (setting["img_host"]) {
+                let normalized = this.registerDynamicImageHost(setting["img_host"])
+                if (normalized) dynamicHosts.push(normalized)
             }
-            this.overwriteImgUrl(setting["img_host"])
+        } catch (_) {}
+
+        let candidates = this.getCandidateImageHosts(dynamicHosts[0] ?? '')
+        let chosen = ''
+        for (let host of candidates) {
+            if (await this.probeImageHost(host)) {
+                chosen = host
+                break
+            }
+        }
+        if (chosen) {
+            this.overwriteImgUrl(chosen)
+            if (showMessage) {
+                UI.showMessage(`Image Stream ${index}:\n${chosen}`)
+            }
+        } else if (dynamicHosts.length > 0) {
+            this.overwriteImgUrl(dynamicHosts[0])
+            if (showMessage) {
+                UI.showMessage(`Image Stream ${index}:\n${dynamicHosts[0]}`)
+            }
         }
     }
 
@@ -247,58 +405,134 @@ class JM extends ComicSource {
         return res.substring(start, end + 1)
     }
 
+    decryptApiData(data, time) {
+        const secrets = ["185Hcomic3PAPP7R", "18comicAPPContent"]
+        for (let secret of secrets) {
+            try {
+                let decrypted = this.convertData(data, `${time}${secret}`)
+                if (decrypted) {
+                    JSON.parse(decrypted)
+                    return decrypted
+                }
+            } catch (_) {}
+        }
+        throw 'Failed to decrypt API data'
+    }
+
+    buildFailoverUrls(url) {
+        let { origin, pathAndQuery } = this.parseUrlParts(url)
+        if (!origin) return [url]
+        let host = origin.replace(/^https?:\/\//i, '')
+        let knownDomains = this.getOrderedApiDomains()
+        if (!knownDomains.includes(host)) {
+            return [url]
+        }
+        let urls = [url]
+        for (let domain of knownDomains) {
+            let candidate = `https://${domain}${pathAndQuery}`
+            if (!urls.includes(candidate)) {
+                urls.push(candidate)
+            }
+        }
+        return urls
+    }
+
+    isAuthError(err) {
+        return err && typeof err === 'object' && err.__jmAuthError === true
+    }
+
+    async getSingle(url) {
+        let time = Math.floor(Date.now() / 1000)
+        let res = await Network.get(url, this.getApiHeaders(time))
+        if (res.status !== 200) {
+            if (res.status === 401) {
+                let message = 'Invalid Status Code: 401'
+                try {
+                    let json = JSON.parse(res.body)
+                    if (json.errorMsg === "請先登入會員" && this.isLogged) {
+                        throw { __jmAuthError: true, message: 'Login expired' }
+                    }
+                    message = json.errorMsg ?? message
+                } catch (e) {
+                    if (this.isAuthError(e)) throw e
+                }
+                throw { __jmAuthError: true, message: message }
+            }
+            throw 'Invalid Status Code: ' + res.status
+        }
+        let json = JSON.parse(res.body)
+        let data = json.data
+        if (typeof data !== 'string' || data.length === 0) {
+            throw 'Invalid Data'
+        }
+        return this.decryptApiData(data, time)
+    }
+
     /**
      *
      * @param url {string}
      * @returns {Promise<string>}
      */
     async get(url) {
-        let time = Math.floor(Date.now() / 1000)
-        let kJmSecret = "185Hcomic3PAPP7R"
-        let res = await Network.get(url, this.getApiHeaders(time))
-        if(res.status !== 200) {
-            if(res.status === 401) {
-                let json = JSON.parse(res.body)
-                let message = json.errorMsg
-                if(message === "請先登入會員" && this.isLogged) {
-                    throw 'Login expired'
+        let candidates = this.buildFailoverUrls(url)
+        let lastError = 'Request failed'
+        for (let candidate of candidates) {
+            try {
+                return await this.getSingle(candidate)
+            } catch (e) {
+                if (this.isAuthError(e)) {
+                    throw e.message
                 }
-                throw message ?? 'Invalid Status Code: ' + res.status
+                lastError = e
             }
-            throw 'Invalid Status Code: ' + res.status
         }
-        let json = JSON.parse(res.body)
-        let data = json.data
-        if(typeof data !== 'string') {
-            throw 'Invalid Data'
-        }
-        return this.convertData(data, `${time}${kJmSecret}`)
+        throw lastError
     }
 
-    async post(url, body) {
+    async postSingle(url, body) {
         let time = Math.floor(Date.now() / 1000)
-        let kJmSecret = "185Hcomic3PAPP7R"
         let res = await Network.post(url, {
             ...this.getApiHeaders(time),
             "Content-Type": "application/x-www-form-urlencoded"
         }, body)
-        if(res.status !== 200) {
-            if(res.status === 401) {
-                let json = JSON.parse(res.body)
-                let message = json.errorMsg
-                if(message === "請先登入會員" && this.isLogged) {
-                    throw 'Login expired'
+        if (res.status !== 200) {
+            if (res.status === 401) {
+                let message = 'Invalid Status Code: 401'
+                try {
+                    let json = JSON.parse(res.body)
+                    if (json.errorMsg === "請先登入會員" && this.isLogged) {
+                        throw { __jmAuthError: true, message: 'Login expired' }
+                    }
+                    message = json.errorMsg ?? message
+                } catch (e) {
+                    if (this.isAuthError(e)) throw e
                 }
-                throw message ?? 'Invalid Status Code: ' + res.status
+                throw { __jmAuthError: true, message: message }
             }
             throw 'Invalid Status Code: ' + res.status
         }
         let json = JSON.parse(res.body)
         let data = json.data
-        if(typeof data !== 'string') {
+        if (typeof data !== 'string' || data.length === 0) {
             throw 'Invalid Data'
         }
-        return this.convertData(data, `${time}${kJmSecret}`)
+        return this.decryptApiData(data, time)
+    }
+
+    async post(url, body) {
+        let candidates = this.buildFailoverUrls(url)
+        let lastError = 'Request failed'
+        for (let candidate of candidates) {
+            try {
+                return await this.postSingle(candidate, body)
+            } catch (e) {
+                if (this.isAuthError(e)) {
+                    throw e.message
+                }
+                lastError = e
+            }
+        }
+        throw lastError
     }
 
     async dailyCheckIn(isTask = false) {
@@ -787,7 +1021,7 @@ class JM extends ComicSource {
                 chapters.set(id, '第1話')
             }
             let tags = data.tags ?? []
-            let related = data["related_list"].map((e) => new Comic({
+            let related = (data["related_list"] ?? []).map((e) => new Comic({
                 id: e.id.toString(),
                 title: e.name,
                 subtitle: e.author ?? "",
@@ -824,12 +1058,48 @@ class JM extends ComicSource {
          * @returns {Promise<{images: string[]}>}
          */
         loadEp: async (comicId, epId) => {
-            let res = await this.get(`${this.baseUrl}/chapter?id=${epId}`);
-            let data = JSON.parse(res)
-            let images = data.images.map((e) => this.getImageUrl(epId, e))
-            return {
-                images: images
+            let targetEpId = epId || comicId
+            let domains = this.getOrderedApiDomains()
+            let lastError = 'Empty image list'
+            for (let domain of domains) {
+                try {
+                    let res = await this.getSingle(`https://${domain}/comic_read?id=${targetEpId}&lang=TW`)
+                    let data = JSON.parse(res)
+                    let rawImages = Array.isArray(data?.images) ? data.images : []
+                    let images = rawImages
+                        .map((item) => {
+                            if (typeof item === 'string') {
+                                return /^https?:\/\//i.test(item) ? item : this.getImageUrl(targetEpId, item)
+                            }
+                            if (item && typeof item.image === 'string') {
+                                return item.image.trim()
+                            }
+                            return ''
+                        })
+                        .filter((imgUrl) => imgUrl.length > 0)
+                    if (images.length === 0) {
+                        lastError = `Empty image list from ${domain}`
+                        continue
+                    }
+                    let scrambleId = Number(data?.scramble_id)
+                    if (!isNaN(scrambleId) && scrambleId > 0) {
+                        this.chapterScrambleIds.set(String(targetEpId), scrambleId)
+                    }
+                    let { origin } = this.parseUrlParts(images[0])
+                    if (origin) {
+                        this.registerDynamicImageHost(origin)
+                    }
+                    return {
+                        images: images
+                    }
+                } catch (e) {
+                    if (this.isAuthError(e)) {
+                        throw e.message
+                    }
+                    lastError = `${domain}: ${e}`
+                }
             }
+            throw `Failed to load chapter images (${lastError})`
         },
         /**
          * [Optional] provide configs for an image loading
@@ -839,17 +1109,16 @@ class JM extends ComicSource {
          * @returns {{} | Promise<{}>}
          */
         onImageLoad: (url, comicId, epId) => {
-            const scrambleId = 220980
-            let pictureName = "";
-            for (let i = url.length - 1; i >= 0; i--) {
-                if (url[i] === '/') {
-                    pictureName = url.substring(i + 1, url.length - 5);
-                    break;
-                }
-            }
-            epId = Number(epId);
+            const scrambleId = this.chapterScrambleIds.get(String(epId)) ?? 220980
+            const cleanUrl = url.split(/[?#]/)[0]
+            const lastSlash = cleanUrl.lastIndexOf('/')
+            const fileName = lastSlash >= 0 ? cleanUrl.substring(lastSlash + 1) : cleanUrl
+            const dotIndex = fileName.lastIndexOf('.')
+            const pictureName = dotIndex > 0 ? fileName.substring(0, dotIndex) : fileName
+            const isGif = cleanUrl.toLowerCase().endsWith(".gif")
+            epId = Number(epId)
             let num = 0
-            if(epId < scrambleId) {
+            if (epId < scrambleId) {
                 num = 0
             } else if (epId < 268850) {
                 num = 10
@@ -858,7 +1127,7 @@ class JM extends ComicSource {
                 let bytes = Convert.encodeUtf8(str)
                 let hash = Convert.md5(bytes)
                 let hashStr = Convert.hexEncode(hash)
-                let charCode = hashStr.charCodeAt(hashStr.length-1)
+                let charCode = hashStr.charCodeAt(hashStr.length - 1)
                 let remainder = charCode % 8
                 num = remainder * 2 + 2
             } else {
@@ -866,42 +1135,56 @@ class JM extends ComicSource {
                 let bytes = Convert.encodeUtf8(str)
                 let hash = Convert.md5(bytes)
                 let hashStr = Convert.hexEncode(hash)
-                let charCode = hashStr.charCodeAt(hashStr.length-1)
+                let charCode = hashStr.charCodeAt(hashStr.length - 1)
                 let remainder = charCode % 10
                 num = remainder * 2 + 2
             }
-            if (num <= 1) {
-                return {}
-            }
-            return {
-                headers: this.getImgHeaders(),
-                // gif 图片不需要修改
-                modifyImage: url.endsWith(".gif") ? null : `
-                    let modifyImage = (image) => {
-                        const num = ${num}
-                        let blockSize = Math.floor(image.height / num)
-                        let remainder = image.height % num
-                        let blocks = []
-                        for(let i = 0; i < num; i++) {
-                            let start = i * blockSize
-                            let end = start + blockSize + (i !== num - 1 ? 0 : remainder)
-                            blocks.push({
-                                start: start,
-                                end: end
-                            })
-                        }
-                        let res = Image.empty(image.width, image.height)
-                        let y = 0
-                        for(let i = blocks.length - 1; i >= 0; i--) {
-                            let block = blocks[i]
-                            let currentHeight = block.end - block.start
-                            res.fillImageRangeAt(0, y, image, 0, block.start, image.width, currentHeight)
-                            y += currentHeight
-                        }
-                        return res
+            const modifyImage = (num <= 1 || isGif) ? null : `
+                let modifyImage = (image) => {
+                    const num = ${num}
+                    let blockSize = Math.floor(image.height / num)
+                    let remainder = image.height % num
+                    let blocks = []
+                    for(let i = 0; i < num; i++) {
+                        let start = i * blockSize
+                        let end = start + blockSize + (i !== num - 1 ? 0 : remainder)
+                        blocks.push({
+                            start: start,
+                            end: end
+                        })
                     }
-                `,
+                    let res = Image.empty(image.width, image.height)
+                    let y = 0
+                    for(let i = blocks.length - 1; i >= 0; i--) {
+                        let block = blocks[i]
+                        let currentHeight = block.end - block.start
+                        res.fillImageRangeAt(0, y, image, 0, block.start, image.width, currentHeight)
+                        y += currentHeight
+                    }
+                    return res
+                }
+            `
+            const { origin, pathAndQuery } = this.parseUrlParts(url)
+            const candidates = origin ? this.getCandidateImageHosts(origin) : ['']
+            const buildConfig = (index) => {
+                const host = candidates[index]
+                const requestUrl = host ? `${host}${pathAndQuery}` : url
+                const config = {
+                    url: requestUrl,
+                    headers: this.getImgHeaders(),
+                    modifyImage: modifyImage,
+                }
+                if (index + 1 < candidates.length) {
+                    config.onLoadFailed = () => {
+                        if (host) {
+                            this.markImageHostFailed(host)
+                        }
+                        return buildConfig(index + 1)
+                    }
+                }
+                return config
             }
+            return buildConfig(0)
         },
         /**
          * [Optional] provide configs for a thumbnail loading
@@ -909,7 +1192,16 @@ class JM extends ComicSource {
          * @returns {{}}
          */
         onThumbnailLoad: (url) => {
+            const { origin, pathAndQuery } = this.parseUrlParts(url)
+            let requestUrl = url
+            if (origin && JM.failedImageHosts.has(origin)) {
+                const healthyHost = this.getCandidateImageHosts().find((h) => !JM.failedImageHosts.has(h))
+                if (healthyHost) {
+                    requestUrl = `${healthyHost}${pathAndQuery}`
+                }
+            }
             return {
+                url: requestUrl,
                 headers: this.getImgHeaders()
             }
         },
