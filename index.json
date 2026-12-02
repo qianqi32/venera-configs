@@ -208,5 +208,19 @@
         "key": "lizimh",
         "version": "1.0.0",
         "description": "章节图片按封面目录探测，登录后可获取官方顺序"
+    },
+    {
+        "name": "Pixiv",
+        "fileName": "pixiv.js",
+        "key": "pixiv",
+        "version": "0.4.2",
+        "description": "Pixiv 第三方源, 支持账号密码/网页登录与多账号切换; 登录后可使用关注、收藏、评论、画师作品、连载章节、推荐画师, 并可切换 R18/AI 作品显示"
+    },
+    {
+        "name": "Pawchive",
+        "fileName": "pawchive.js",
+        "key": "pawchive",
+        "version": "1.0.0",
+        "description": "Pawchive (Patreon/Fanbox/Fantia/Discord 等) 存档源, 支持创作者与投稿浏览、搜索、收藏、评论和作者投稿加载上限设置"
     }
 ]
