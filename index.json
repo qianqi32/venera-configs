@@ -181,7 +181,7 @@
         "fileName": "hot_manga.js",
         "key": "hot_manga",
         "version": "1.0.0"
-	},
+    },
     {
         "name": "Kavita",
         "fileName": "kavita.js",
@@ -222,5 +222,11 @@
         "key": "pawchive",
         "version": "1.0.0",
         "description": "Pawchive (Patreon/Fanbox/Fantia/Discord 等) 存档源, 支持创作者与投稿浏览、搜索、收藏、评论和作者投稿加载上限设置"
+    },
+    {
+        "name": "神奇漫画",
+        "fileName": "shenqimanhua.js",
+        "key": "shenqimanhua",
+        "version": "1.0.0"
     }
 ]
