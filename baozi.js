@@ -53,8 +53,6 @@ class Baozi extends ComicSource {
       type: "select",
       options: [
         { value: "as-rsa1-usla.baozicdn.com" },
-        { value: "ascn-a3.bzcdn.net" },
-        { value: "asgb-a3.bzcdn.net" },
         { value: "as.baozimh.com" },
         { value: "s1.baozicdn.com" },
         { value: "", text: "默认" },
@@ -654,7 +652,7 @@ class Baozi extends ComicSource {
 
       let titleEl = document.querySelector("h1.comics-detail__title"); let title = titleEl ? (titleEl.text || "").trim() : "";
       let coverEl = document.querySelector("div.l-content > div > div > amp-img"); let cover = coverEl ? coverEl.attributes["src"] : "";
-      let authorEl = document.querySelector("h2.comics-detail__author"); let author = authorEl ? (authorEl.text || "").trim() : "";
+      let authorEl = document.querySelector(".comics-detail__author"); let author = authorEl ? (authorEl.text || "").trim() : "";
       let tags = document
         .querySelectorAll("div.tag-list > span")
         .map((e) => e.text.trim());
