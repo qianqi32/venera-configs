@@ -234,5 +234,12 @@
         "fileName": "manwa.js",
         "key": "manwa",
         "version": "1.8.2"
+    },
+    {
+        "name": "GitHub浏览源",
+        "fileName": "github.js",
+        "key": "github_auth",
+        "version": "6.1.6",
+        "description": "趣味 GitHub 仓库浏览与追更源（支持登录/Token、搜索仓库及通过追更查看 commit/release 更新）"
     }
 ]
