@@ -7,35 +7,103 @@ class Wnacg extends ComicSource {
     // unique id of the source
     key = "wnacg"
 
-    version = "1.0.8"
+    version = "1.0.9"
 
     minAppVersion = "1.0.0"
 
     // update url
     url = "https://cdn.jsdelivr.net/gh/qianqi32/venera-configs@main/wnacg.js"
 
-    // 域名列表。内置当前发布页的线路，刷新域名列表后会被替换
+    // 域名列表。内置当前发布页的线路（2026-12-21），刷新域名列表后会被替换并持久化
     static domains = [
-        "www.cloudwn.shop",
-        "www.wnmanga.shop",
-        "www.wnacg.buzz",
-        "www.wnacg.site",
+        "www.wnbooks.shop",
+        "www.wndoujin.shop",
+        "www.wnacghub.shop",
+        "www.wnadult.shop",
     ];
 
-    get baseUrl() {
-        let selection = parseInt(this.loadSetting('domainSelection'))
-        // 旧版本用 0 表示"自定义域名"，该选项已移除，按第一个域名处理
-        if (isNaN(selection) || selection < 1) selection = 1
+    get domains() {
+        let saved = this.loadData('domains')
+        let list = Array.isArray(saved) ? saved : Wnacg.domains
+        let filtered = list.filter((domain) => !this.isPublicationDomain(String(domain ?? '')))
+        return filtered.length > 0 ? filtered : Wnacg.domains
+    }
 
-        let domain = Wnacg.domains[selection - 1]
-        if (!domain) {
+    isPublicationDomain(domain) {
+        return /^(?:www\.)?(?:wn(?:acg)?\d+\.link|wnacglink\.(?:com|net))$/i.test(String(domain ?? '').trim())
+    }
+
+    contentDomain(domain) {
+        domain = String(domain ?? '').trim()
+        // This site's bare host redirects POSTs to www. Use one cookie origin.
+        return /^(?:wn003\.cfd|wnacg\.com)$/i.test(domain) ? `www.${domain.toLowerCase()}` : domain
+    }
+
+    get baseUrl() {
+        let selection = this.loadSetting('domainSelection')
+        if (selection === undefined || selection === null) selection = 1
+        selection = parseInt(selection)
+        if (isNaN(selection) || selection < 0) selection = 1
+
+        if (selection === 0) {
+            let domain0 = this.loadSetting('domain0')
+            if (!domain0 || domain0.trim() === '') {
+                throw 'Custom domain is not set'
+            }
+            return `https://${this.contentDomain(domain0)}`
+        }
+
+        let domains = this.domains
+        let domain = domains[selection - 1]
+        if (!domain) domain = domains[0]
+        if (!domain) domain = this.loadSetting('domain0')
+        if (!domain || !domain.trim()) {
             throw 'Selected domain is unavailable'
         }
-        return `https://${domain}`
+        return `https://${this.contentDomain(domain)}`
+    }
+
+    normalizeMirrorDomain(value) {
+        let match = String(value || '').trim().match(/^(?:https?:)?\/\/([^\/?#]+)/i)
+        if (!match) return ''
+        let domain = match[1].replace(/:\d+$/, '').replace(/\.$/, '').toLowerCase()
+        // Only keep bare public hostnames. Reject ports, paths, and publication pages.
+        if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(domain)) return ''
+        if (domain.includes('google.cn') || domain.includes('cdn-cgi') ||
+            this.isPublicationDomain(domain)) return ''
+        return domain
+    }
+
+    normalizeMirrorList(values) {
+        let domains = []
+        let seen = new Set()
+        for (let value of (Array.isArray(values) ? values : [])) {
+            let domain = this.normalizeMirrorDomain(value)
+            if (domain && !seen.has(domain)) {
+                seen.add(domain)
+                domains.push(domain)
+            }
+        }
+        return domains
     }
 
     overwriteDomains(domains) {
-        if (domains.length != 0) Wnacg.domains = domains
+        let normalized = []
+        let seen = new Set()
+        for (let item of (Array.isArray(domains) ? domains : [])) {
+            let raw = String(item ?? '').trim()
+            if (!raw) continue
+            let candidate = /^(?:https?:)?\/\//i.test(raw) ? raw : `//${raw}`
+            let domain = this.normalizeMirrorDomain(candidate)
+            if (domain && !seen.has(domain)) {
+                seen.add(domain)
+                normalized.push(domain)
+            }
+        }
+        if (normalized.length > 0) {
+            Wnacg.domains = normalized.slice(0, 4)
+            this.saveData('domains', Wnacg.domains)
+        }
     }
 
     /**
@@ -79,8 +147,10 @@ class Wnacg extends ComicSource {
      * @returns {Promise<boolean>}
      */
     async checkLogin() {
-        let res = await Network.get(`${this.baseUrl}/users-addfav-id-210814.html`, {})
-        return res.status === 200 && !res.body.includes("login_form")
+        let res = await Network.get(`${this.baseUrl}/users-addfav-id-210814.html`, { 'cache-time': 'no' })
+        if (res.status !== 200) return false
+        let body = this.responseText(res.body)
+        return !body.includes("login_form")
     }
 
     // [Optional] account related
@@ -164,35 +234,91 @@ class Wnacg extends ComicSource {
     }
 
     async init() {
-        if (this.loadSetting('refreshDomainsOnStart')) await this.refreshDomains(false)
+        let selection = this.loadSetting('domainSelection')
+        if (selection === undefined || selection === null) selection = 1
+        selection = Number(selection)
+        // A custom domain must not depend on the address publication site.
+        if (selection >= 1 && selection <= 4 && this.loadSetting('refreshDomainsOnStart')) {
+            await this.refreshDomains(false)
+        }
+    }
+
+    extractMirrorDomains(html) {
+        let domains = []
+        let seen = new Set()
+        let add = (value) => {
+            let domain = this.normalizeMirrorDomain(value)
+            if (domain && !seen.has(domain)) {
+                seen.add(domain)
+                domains.push(domain)
+            }
+        }
+
+        // The new publication page (wnacglink.com / .net) is rendered by JavaScript.
+        // Mirror URLs live in its inline config, not in static <a href> elements.
+        let config = String(html ?? '').match(/window\.__INITIAL_CONFIG__\s*=\s*(\{[\s\S]*?\})\s*;?\s*<\/script>/)
+        if (config) {
+            try {
+                let sites = JSON.parse(config[1]).sites
+                if (Array.isArray(sites)) {
+                    for (let site of sites) {
+                        if (site && typeof site.url === 'string') add(site.url)
+                    }
+                }
+            } catch (e) {
+                // Fall through to the legacy link parser below.
+            }
+        }
+
+        // Keep the old parser as a fallback for the legacy publication page.
+        if (domains.length === 0) {
+            let document = new HtmlDocument(String(html ?? ''))
+            try {
+                for (let link of document.querySelectorAll("a[href]")) {
+                    let href = link.attributes["href"]
+                    if (href) add(href)
+                }
+            } finally {
+                document.dispose()
+            }
+        }
+        return domains
     }
 
     /**
-     * 从发布页获取线路地址。发布页的线路由页面脚本动态渲染，HTML 里没有现成的 <a> 链接，
-     * 所以优先读同目录的 config.json，失败时回退到页面内联的 window.__INITIAL_CONFIG__，
-     * 两者的结构相同：{ sites: [{ name, url, ... }] }
+     * 从发布页获取线路域名。优先读同目录 config.json，失败或无有效域名时回退到首页
+     * 的 window.__INITIAL_CONFIG__ 或旧版 <a href> 链接。
      * @param releaseUrl {string} - 发布页地址，不带结尾的 "/"
-     * @returns {Promise<string[]>} - 线路地址列表，例如 "https://www.cloudwn.shop"
+     * @returns {Promise<string[]>} - 标准化后的域名列表
      */
     async fetchReleaseSites(releaseUrl) {
+        let base = String(releaseUrl ?? '').replace(/\/+$/, '')
         try {
-            let res = await fetch(`${releaseUrl}/config.json`)
-            if (res.status == 200) {
-                let sites = (await res.json()).sites
-                if (Array.isArray(sites) && sites.length > 0) {
-                    return sites.map((site) => site.url)
+            let res = await Network.get(`${base}/config.json`, { 'cache-time': 'no' })
+            this.checkChallenge('', res.headers)
+            if (res.status === 200) {
+                let body = this.responseText(res.body)
+                this.checkChallenge(body)
+                let sites = JSON.parse(body).sites
+                if (Array.isArray(sites)) {
+                    let domains = this.normalizeMirrorList(sites.map((site) => site && site.url))
+                    if (domains.length > 0) {
+                        return domains
+                    }
                 }
             }
         } catch (e) {
-            // config.json 不可用，回退到页面内联配置
+            // config.json 不可用或格式变化，回退到页面内联配置/链接解析
         }
 
-        let res = await fetch(releaseUrl)
-        if (res.status != 200) return []
-        let match = (await res.text()).match(/__INITIAL_CONFIG__\s*=\s*(\{[\s\S]*?\});?\s*<\/script>/)
-        if (!match) return []
-        let sites = JSON.parse(match[1]).sites
-        return Array.isArray(sites) ? sites.map((site) => site.url) : []
+        let res = await Network.get(`${base}/`, { 'cache-time': 'no' })
+        this.checkChallenge('', res.headers)
+        if (res.status !== 200) {
+            throw `Invalid Status Code ${res.status}`
+        }
+        let html = this.responseText(res.body)
+        this.checkChallenge(html)
+        return this.extractMirrorDomains(html)
     }
 
     /**
@@ -205,33 +331,31 @@ class Wnacg extends ComicSource {
         let title = ""
         let message = ""
         let domains = []
+        let failures = []
 
         for (let releaseUrl of releaseUrls) {
             try {
-                let seenDomains = new Set()
-                for (let site of await this.fetchReleaseSites(releaseUrl)) {
-                    // 提取域名（支持 http:// 和 https://）
-                    let match = String(site ?? "").match(/^https?:\/\/([^\/]+)/)
-                    if (match && match[1].includes(".") && !seenDomains.has(match[1])) {
-                        domains.push(match[1])
-                        seenDomains.add(match[1])
-                    }
+                domains = await this.fetchReleaseSites(releaseUrl)
+                if (domains.length > 0) {
+                    title = "Update Success"
+                    message = "Fetched: \n\n"
+                    break
                 }
+                failures.push(`${releaseUrl}: No domain links found`)
             } catch (e) {
-                // 该发布页不可用，尝试下一个
-            }
-
-            if (domains.length > 0) {
-                title = "Update Success"
-                message = "Fetched: \n\n"
-                break
+                failures.push(`${releaseUrl}: ${e}`)
             }
         }
 
-        if (domains.length == 0) {
+        if (domains.length === 0) {
+            if (!showConfirmDialog) {
+                // 启动时静默保留现有/内置域名，避免发布页波动导致无法进入漫画源
+                return
+            }
+            let failure = failures.length > 0 ? failures.join('\n') : 'No domain links found'
             title = "Update Failed"
-            message = "Using Current: \n\n"
-            domains = Wnacg.domains
+            message = `Could not fetch domains:\n${failure}\nKeeping the saved list.\n\n`
+            domains = this.domains
         }
 
         for (let i = 0; i < domains.length; i++) {
@@ -259,12 +383,102 @@ class Wnacg extends ComicSource {
         }
     }
 
+    absoluteUrl(value, base = this.baseUrl) {
+        value = String(value || '').trim()
+        if (/^https?:\/\//i.test(value)) return value
+        // The site's detail cover currently starts with four slashes.
+        if (/^\/{2,}/.test(value)) return 'https://' + value.replace(/^\/+/, '')
+        if (!value || /^[a-z][a-z0-9+.-]*:/i.test(value)) throw 'Invalid image or link URL'
+        return base + (value.startsWith('/') ? '' : '/') + value
+    }
+
+    responseText(body) {
+        if (typeof body === 'string') return body
+        if (body === undefined || body === null) throw 'Invalid empty response body'
+        // Native Venera can return bytes from its shared GET cache even for get().
+        return Convert.decodeUtf8(body)
+    }
+
+    checkChallenge(body, headers = {}) {
+        let challenged = Object.entries(headers || {}).some(([name, value]) =>
+            name.toLowerCase() === 'cf-mitigated' && String(value).toLowerCase().includes('challenge'))
+        if (challenged || /cf-chl-|challenge-platform|<title>\s*Just a moment/i.test(body)) {
+            throw 'Cloudflare challenge: open the site in a browser'
+        }
+    }
+
+    async getPage(url, headers = {}) {
+        let res = await Network.get(url, headers)
+        this.checkChallenge('', res.headers)
+        if (res.status !== 200) throw `Invalid Status Code ${res.status}`
+        let body = this.responseText(res.body)
+        this.checkChallenge(body)
+        return body
+    }
+
+    maxPage(document, current = 1) {
+        let pages = current
+        for (let e of document.querySelectorAll('div.f_left.paginator a, div.f_left.paginator span.thispage')) {
+            let text = e.text.trim()
+            if (/^\d+$/.test(text)) pages = Math.max(pages, Number(text))
+            let match = (e.attributes.href || '').match(/(?:-page-|[?&]p=)(\d+)/)
+            if (match) pages = Math.max(pages, Number(match[1]))
+        }
+        return pages
+    }
+
+    chapterLinks(document) {
+        let chapters = new Map()
+        for (let e of document.querySelectorAll('a[data-chid]')) {
+            let id = e.attributes['data-chid']
+            if (id && /^\d+$/.test(id) && e.text.trim()) chapters.set(String(id), e.text.trim())
+        }
+        if (!chapters.size) {
+            for (let e of document.querySelectorAll('a.tagshow')) {
+                let match = (e.attributes.href || '').match(/-aid-(\d+)/)
+                let id = e.attributes['data-chid'] || (match && match[1])
+                if (id && /^\d+$/.test(id) && e.text.trim()) chapters.set(String(id), e.text.trim())
+            }
+        }
+        return chapters
+    }
+
+    checkFavoriteSession(document) {
+        if (document.querySelector('form#login_form, input[name="login_name"]')) throw 'Login expired'
+        let notice = document.querySelector('#center_box .title.title_c')
+        if (notice && /(?:[沒没]有[權权]限|需要登[錄录入])/.test(notice.text)) throw 'Login expired'
+    }
+
+    favoriteFolders(document) {
+        this.checkFavoriteSession(document)
+        let folders = {}
+        for (let e of document.querySelectorAll('a[href]')) {
+            let match = (e.attributes.href || '').trim().match(/\/users-users_fav-c-(\d+)\.html$/)
+            if (match && e.text.trim() && folders[match[1]] === undefined) folders[match[1]] = e.text.trim()
+        }
+        if (!Object.keys(folders).length && !document.querySelector('a[href*="favclass"]')) {
+            throw 'Invalid favorites folder page'
+        }
+        folders['0'] = this.translate('All')
+        return folders
+    }
+
+    async findFavorite(comicId, folderId) {
+        let page = 1, maxPage = 1
+        do {
+            let result = await this.favorites.loadComics(page, folderId)
+            let found = result.comics.find((comic) => comic.id === String(comicId))
+            if (found) return found
+            maxPage = result.maxPage
+            page++
+        } while (page <= maxPage)
+        return null
+    }
+
     parseComic(c) {
         let link = c.querySelector("div.pic_box > a").attributes["href"];
         let id = RegExp("(?<=-aid-)[0-9]+").exec(link)[0];
-        let image =
-            c.querySelector("div.pic_box > a > img").attributes["src"];
-        image = `https:${image}`;
+        let image = this.absoluteUrl(c.querySelector("div.pic_box > a > img").attributes["src"]);
         let name = c.querySelector("div.info > div.title > a").text;
         let info = c.querySelector("div.info > div.info_col").text.trim();
         info = info.replaceAll('\n', '');
@@ -296,34 +510,33 @@ class Wnacg extends ComicSource {
              * - for `mixed` type, use param `page` as index. for each index(0-based), return {data: [], maxPage: number?}, data is an array contains Comic[] or {title: string, comics: Comic[], viewMore: string?}
              */
             load: async (page) => {
-                let res = await Network.get(this.baseUrl, {})
-                if (res.status !== 200) {
-                    throw `Invalid Status Code ${res.status}`
-                }
-                let document = new HtmlDocument(res.body)
-                let titleBlocks = document.querySelectorAll("div.title_sort");
-                let comicBlocks = document.querySelectorAll("div.bodywrap");
-                if (titleBlocks.length !== comicBlocks.length) {
-                    throw "Invalid Page"
-                }
-                let result = []
-                for (let i = 0; i < titleBlocks.length; i++) {
-                    let title = titleBlocks[i].querySelector("div.title_h2").text.replaceAll(/\s+/g, '')
-                    let link = titleBlocks[i].querySelector("div.r > a").attributes["href"]
-                    let comics = []
-                    let comicBlock = comicBlocks[i]
-                    let comicElements = comicBlock.querySelectorAll("div.gallary_wrap > ul.cc > li")
-                    for (let comicElement of comicElements) {
-                        comics.push(this.parseComic(comicElement))
+                let document = new HtmlDocument(await this.getPage(this.baseUrl))
+                try {
+                    let titleBlocks = document.querySelectorAll("div.title_sort");
+                    let comicBlocks = document.querySelectorAll("div.bodywrap");
+                    if (!titleBlocks.length || titleBlocks.length !== comicBlocks.length) {
+                        throw "Invalid Page"
                     }
-                    result.push({
-                        title: title,
-                        comics: comics,
-                        viewMore: `category:${title}@${link}`
-                    })
+                    let result = []
+                    for (let i = 0; i < titleBlocks.length; i++) {
+                        let title = titleBlocks[i].querySelector("div.title_h2").text.replaceAll(/\s+/g, '')
+                        let link = titleBlocks[i].querySelector("div.r > a").attributes["href"]
+                        let comics = []
+                        let comicBlock = comicBlocks[i]
+                        let comicElements = comicBlock.querySelectorAll("div.gallary_wrap > ul.cc > li")
+                        for (let comicElement of comicElements) {
+                            comics.push(this.parseComic(comicElement))
+                        }
+                        result.push({
+                            title: title,
+                            comics: comics,
+                            viewMore: `category:${title}@${link}`
+                        })
+                    }
+                    return result
+                } finally {
+                    document.dispose()
                 }
-                document.dispose()
-                return result
             }
         }
     ]
@@ -491,33 +704,32 @@ class Wnacg extends ComicSource {
          * @returns {Promise<{comics: Comic[], maxPage: number}>}
          */
         load: async (category, param, options, page) => {
-            let url = this.baseUrl + param
+            let path = param
             if (page !== 0) {
-                if (!url.includes("-")) {
-                    url = url.replaceAll(".html", "-.html");
+                if (!path.includes("-")) {
+                    path = path.replaceAll(".html", "-.html");
                 }
-                url = url.replaceAll("index", "");
-                let lr = url.split("albums-");
+                path = path.replaceAll("index", "");
+                let lr = path.split("albums-");
                 lr[1] = `index-page-${page}${lr[1]}`;
-                url = `${lr[0]}albums-${lr[1]}`;
+                path = `${lr[0]}albums-${lr[1]}`;
             }
 
-            let res = await Network.get(url, {})
-            if (res.status !== 200) {
-                throw `Invalid Status Code ${res.status}`
-            }
-            let document = new HtmlDocument(res.body)
-            let comicElements = document.querySelectorAll("div.grid div.gallary_wrap > ul.cc > li")
-            let comics = []
-            for (let comicElement of comicElements) {
-                comics.push(this.parseComic(comicElement))
-            }
-            let pagesLink = document.querySelectorAll("div.f_left.paginator > a");
-            let pages = Number(pagesLink[pagesLink.length - 1].text)
-            document.dispose()
-            return {
-                comics: comics,
-                maxPage: pages,
+            let url = this.baseUrl + path
+            let document = new HtmlDocument(await this.getPage(url))
+            try {
+                let comicElements = document.querySelectorAll("div.grid div.gallary_wrap > ul.cc > li")
+                let comics = []
+                for (let comicElement of comicElements) {
+                    comics.push(this.parseComic(comicElement))
+                }
+                let pages = this.maxPage(document, Math.max(page, 1))
+                return {
+                    comics: comics,
+                    maxPage: pages,
+                }
+            } finally {
+                document.dispose()
             }
         },
         ranking: {
@@ -532,28 +744,20 @@ class Wnacg extends ComicSource {
                     url = `${this.baseUrl}/albums-favorite_ranking-page-${page}-type-${option}.html`
                 }
 
-                let res = await Network.get(url, {})
-                if (res.status !== 200) {
-                    throw `Invalid Status Code ${res.status}`
-                }
-
-                let document = new HtmlDocument(res.body)
-                let comicElements = document.querySelectorAll("div.grid div.gallary_wrap > ul.cc > li")
-                let comics = []
-                for (let comicElement of comicElements) {
-                    comics.push(this.parseComic(comicElement))
-                }
-
-                let pagesLink = document.querySelectorAll("div.f_left.paginator > a")
-                let pages = 1
-                if (pagesLink.length > 0) {
-                    pages = Number(pagesLink[pagesLink.length - 1].text)
-                }
-
-                document.dispose()
-                return {
-                    comics: comics,
-                    maxPage: pages,
+                let document = new HtmlDocument(await this.getPage(url))
+                try {
+                    let comicElements = document.querySelectorAll("div.grid div.gallary_wrap > ul.cc > li")
+                    let comics = []
+                    for (let comicElement of comicElements) {
+                        comics.push(this.parseComic(comicElement))
+                    }
+                    let pages = this.maxPage(document, Math.max(page, 1))
+                    return {
+                        comics: comics,
+                        maxPage: pages,
+                    }
+                } finally {
+                    document.dispose()
                 }
             }
         }
@@ -573,23 +777,25 @@ class Wnacg extends ComicSource {
             if (page !== 0) {
                 url += `&p=${page}`
             }
-            let res = await Network.get(url, {})
-            if (res.status !== 200) {
-                throw `Invalid Status Code ${res.status}`
-            }
-            let document = new HtmlDocument(res.body)
-            let comicElements = document.querySelectorAll("div.grid div.gallary_wrap > ul.cc > li")
-            let comics = []
-            for (let comicElement of comicElements) {
-                comics.push(this.parseComic(comicElement))
-            }
-            let total = document.querySelectorAll("p.result > b")[0].text.replaceAll(',', '')
-            const comicsPerPage = 24
-            let pages = Math.ceil(Number(total) / comicsPerPage)
-            document.dispose()
-            return {
-                comics: comics,
-                maxPage: pages,
+            let document = new HtmlDocument(await this.getPage(url))
+            try {
+                let comicElements = document.querySelectorAll("div.grid div.gallary_wrap > ul.cc > li")
+                let comics = []
+                for (let comicElement of comicElements) {
+                    comics.push(this.parseComic(comicElement))
+                }
+                let count = document.querySelector("p.result > b")
+                if (!count) throw 'Invalid search page'
+                let total = count.text.replaceAll(',', '').trim()
+                if (!/^\d+$/.test(total)) throw 'Invalid search count'
+                const comicsPerPage = 24
+                let pages = Math.ceil(Number(total) / comicsPerPage)
+                return {
+                    comics: comics,
+                    maxPage: pages,
+                }
+            } finally {
+                document.dispose()
             }
         },
     }
@@ -598,6 +804,7 @@ class Wnacg extends ComicSource {
     favorites = {
         // whether support multi folders
         multiFolder: true,
+        singleFolderForSingleComic: true,
         isOldToNewSort: true,
         /**
          * add or delete favorite.
@@ -609,8 +816,16 @@ class Wnacg extends ComicSource {
          * @returns {Promise<any>} - return any value to indicate success
          */
         addOrDelFavorite: async (comicId, folderId, isAdding, favoriteId) => {
+            if (isAdding && (!folderId || String(folderId) === '0')) {
+                throw 'All is a collection view; select a specific favorite folder'
+            }
             if (!isAdding) {
-                let res = await Network.get(`${this.baseUrl}/users-fav_del-id-${favoriteId}.html?ajax=true&_t=${randomDouble(0, 1)}`, {})
+                if (!favoriteId) {
+                    let found = await this.findFavorite(comicId, folderId)
+                    if (!found) return 'ok'
+                    favoriteId = found.favoriteId
+                }
+                let res = await Network.get(`${this.baseUrl}/users-fav_del-id-${favoriteId}.html?ajax=true&_t=${randomDouble(0, 1)}`, { 'cache-time': 'no' })
                 if (res.status !== 200) {
                     throw 'Delete failed'
                 }
@@ -632,19 +847,30 @@ class Wnacg extends ComicSource {
          * @returns {Promise<{folders: {[p: string]: string}, favorited: string[]}>} - `folders` is a map of folder id to folder name, `favorited` is a list of folder id which contains the comic
          */
         loadFolders: async (comicId) => {
-            let res = await Network.get(`${this.baseUrl}/users-addfav-id-210814.html`, {})
-            if (res.status !== 200) {
-                throw 'Load failed'
+            let document = new HtmlDocument(await this.getPage(`${this.baseUrl}/users-users_fav.html`, { 'cache-time': 'no' }))
+            let folders
+            try {
+                folders = this.favoriteFolders(document)
+            } finally {
+                document.dispose()
             }
-            let document = new HtmlDocument(res.body)
-            let data = {}
-            document.querySelectorAll("option").forEach((option => {
-                if (option.attributes["value"] === "") return
-                data[option.attributes["value"]] = option.text
-            }))
-            return {
-                folders: data,
-                favorited: []
+            if (comicId === undefined || comicId === null || comicId === '') {
+                return { folders: folders, favorited: [] }
+            }
+
+            let popup = new HtmlDocument(await this.getPage(`${this.baseUrl}/users-addfav-id-${comicId}.html`, { 'cache-time': 'no' }))
+            try {
+                this.checkFavoriteSession(popup)
+                if (popup.querySelector('form select[name="favc_id"]')) {
+                    return { folders: folders, favorited: [] }
+                }
+                let notice = popup.querySelector('div.box_container')
+                if (!notice || !/已[經经]收藏/.test(notice.text)) {
+                    throw 'Invalid favorite status response'
+                }
+                return { folders: folders, favorited: ['0'] }
+            } finally {
+                popup.dispose()
             }
         },
         /**
@@ -667,7 +893,10 @@ class Wnacg extends ComicSource {
          * @returns {Promise<void>} - return any value to indicate success
          */
         deleteFolder: async (folderId) => {
-            let res = await Network.get(`${this.baseUrl}/users-favclass_del-id-${folderId}.html?ajax=true&_t=${randomDouble()}`, {})
+            if (!folderId || String(folderId) === '0') {
+                throw 'Cannot delete the All collection view'
+            }
+            let res = await Network.get(`${this.baseUrl}/users-favclass_del-id-${folderId}.html?ajax=true&_t=${randomDouble()}`, { 'cache-time': 'no' })
             if (res.status !== 200) {
                 throw 'Delete failed'
             }
@@ -681,39 +910,42 @@ class Wnacg extends ComicSource {
          * @returns {Promise<{comics: Comic[], maxPage: number}>}
          */
         loadComics: async (page, folder) => {
-            let url = `${this.baseUrl}/users-users_fav-page-${page}-c-${folder}.html.html`
-            let res = await Network.get(url, {})
-            if (res.status !== 200) {
-                throw `Invalid Status Code ${res.status}`
-            }
-            let document = new HtmlDocument(res.body)
-            let comicBlocks = document.querySelectorAll("div.asTB")
-            let comics = comicBlocks.map((comic) => {
-                let cover = comic.querySelector("div.asTBcell.thumb > div > img").attributes["src"]
-                cover = 'https:' + cover
-                let time = comic.querySelector("div.box_cel.u_listcon > p.l_catg > span").text.replaceAll("創建時間：", "")
-                let name = comic.querySelector("div.box_cel.u_listcon > p.l_title > a").text;
-                let link = comic.querySelector("div.box_cel.u_listcon > p.l_title > a").attributes["href"];
-                let id = RegExp("(?<=-aid-)[0-9]+").exec(link)[0];
-                let delUrl = comic.querySelector("div.box_cel.u_listcon > p.alopt > a").attributes["onclick"];
-                let favoriteId = RegExp("(?<=del-id-)[0-9]+").exec(delUrl)[0];
-                return new Comic({
-                    id: id,
-                    title: name,
-                    subtitle: time,
-                    cover: cover,
-                    favoriteId: favoriteId,
+            let url = `${this.baseUrl}/users-users_fav-page-${page}-c-${folder || '0'}.html`
+            let document = new HtmlDocument(await this.getPage(url, { 'cache-time': 'no' }))
+            try {
+                this.checkFavoriteSession(document)
+                let comicBlocks = document.querySelectorAll("div.asTB")
+                if (!comicBlocks.length) this.favoriteFolders(document)
+                let comics = comicBlocks.map((comic) => {
+                    let cover = comic.querySelector('div.asTBcell.thumb img')
+                    let title = comic.querySelector('div.box_cel.u_listcon > p.l_title > a')
+                    let id = (title && title.attributes.href || '').match(/-aid-(\d+)/)
+                    let remove = comic.querySelector('div.box_cel.u_listcon > p.alopt > a')
+                    let favoriteId = remove && ((remove.attributes.onclick || '') + ' ' + (remove.attributes.href || '')).match(/fav_del-id-(\d+)/)
+                    if (!cover || !title || !title.text.trim() || !id || !favoriteId) {
+                        throw 'Invalid favorite comic row'
+                    }
+                    let time = comic.querySelector('div.box_cel.u_listcon > p.l_catg > span')
+                    let metadata = comic.querySelector('div.box_cel.u_listcon > p.l_detla')
+                    let info = metadata ? metadata.text.trim() : ''
+                    let pages = info.match(/[頁页][數数]\s*[：:]\s*(\d+)/)
+                    return new Comic({
+                        id: id[1],
+                        title: title.text.trim(),
+                        subtitle: time ? time.text.replaceAll('創建時間：', '').trim() : '',
+                        cover: this.absoluteUrl(cover.attributes.src),
+                        description: info,
+                        maxPage: pages ? Number(pages[1]) : undefined,
+                        favoriteId: favoriteId[1],
+                    })
                 })
-            })
-            let pages = 1
-            let pagesLink = document.querySelectorAll("div.f_left.paginator > a")
-            if (pagesLink.length > 0) {
-                pages = Number(pagesLink[pagesLink.length - 1].text)
-            }
-            document.dispose()
-            return {
-                comics: comics,
-                maxPage: pages,
+                let pages = this.maxPage(document, Math.max(page, 1))
+                return {
+                    comics: comics,
+                    maxPage: pages,
+                }
+            } finally {
+                document.dispose()
             }
         }
     }
@@ -727,69 +959,78 @@ class Wnacg extends ComicSource {
          */
         loadInfo: async (id) => {
             // Force a stable chapter order/layout instead of using the website's saved preference.
-            let res = await Network.get(`${this.baseUrl}/photos-index-page-1-aid-${id}.html?order=asc&mode=list`, {})
-            if (res.status !== 200) {
-                throw `Invalid Status Code ${res.status}`
-            }
-            let document = new HtmlDocument(res.body)
-            let title = document.querySelector("div.userwrap > h2").text
-            let cover = document.querySelector("div.userwrap > div.asTB > div.asTBcell.uwthumb > img").attributes["src"]
-            cover = 'https:' + cover
-            cover = cover.substring(0, 6) + cover.substring(8)
-            let labels = document.querySelectorAll("div.asTBcell.uwconn > label")
-            let category = labels[0].text.split("：")[1]
-            let isSeries = document.querySelector("#sr_pub") !== null
-            let tagsDom = document.querySelectorAll("div.asTBcell.uwconn a.tagshow");
-            let tags = new Map()
-            tags.set(isSeries ? "章節" : "頁數", [labels[1].text.split("：")[1]])
-            tags.set("分類", [category])
-            if (tagsDom.length > 0) {
-                tags.set("標籤", tagsDom.map((e) => e.text))
-            }
-            let description = document.querySelector("div.asTBcell.uwconn > p").text;
-            let uploader = document.querySelector("div.asTBcell.uwuinfo > a > p").text;
-
-            let chapters
-            if (isSeries) {
-                chapters = new Map()
-                let page = 1
-                let maxPage = 1
-                try {
-                    while (true) {
-                        for (let chapter of document.querySelectorAll("a[data-chid]")) {
-                            chapters.set(chapter.attributes["data-chid"], chapter.text.trim())
-                        }
-                        for (let link of document.querySelectorAll("div.f_left.paginator a[href]")) {
-                            let match = link.attributes["href"].match(/-page-(\d+)-/)
-                            if (match) maxPage = Math.max(maxPage, Number(match[1]))
-                        }
-                        if (page >= maxPage) break
-                        page++
-                        document.dispose()
-                        document = null
-                        let chapterRes = await Network.get(`${this.baseUrl}/photos-index-page-${page}-aid-${id}.html?order=asc&mode=list`, {})
-                        if (chapterRes.status !== 200) {
-                            throw `Invalid Status Code ${chapterRes.status}`
-                        }
-                        document = new HtmlDocument(chapterRes.body)
-                    }
-                } finally {
-                    if (document) document.dispose()
+            let document = new HtmlDocument(await this.getPage(`${this.baseUrl}/photos-index-page-1-aid-${id}.html?order=asc&mode=list`))
+            try {
+                let title = document.querySelector("div.userwrap > h2")
+                let cover = document.querySelector("div.userwrap > div.asTB > div.asTBcell.uwthumb > img")
+                if (!title || !cover) throw 'Invalid comic detail page'
+                let labels = {}
+                for (let e of document.querySelectorAll("div.asTBcell.uwconn > label")) {
+                    let match = e.text.match(/^\s*([^：:]+)[：:]\s*(.*)$/)
+                    if (match) labels[match[1].trim()] = match[2].trim()
                 }
-                if (chapters.size === 0) throw 'Invalid chapter directory'
-            } else {
+                let isSeries = document.querySelector("#sr_pub") !== null
+                let chapters
+                if (isSeries) {
+                    chapters = this.chapterLinks(document)
+                    let collection = document.querySelector("#sr_pub")
+                    let total = Number(collection.attributes['data-total'])
+                    let perPage = Number(collection.attributes['data-per'])
+                    let template = collection.attributes['data-pageurl'] || ''
+                    if (total > 0 && !chapters.size) throw 'Incomplete collection chapter list'
+
+                    if (total > chapters.size && perPage > 0 && /(?:\[#page#\]|%5b%23page%23%5d)/i.test(template)) {
+                        for (let page = 2; page <= Math.ceil(total / perPage); page++) {
+                            let link = template.replace(/\[#page#\]|%5b%23page%23%5d/ig, String(page))
+                            let more = new HtmlDocument(await this.getPage(this.absoluteUrl(link)))
+                            try {
+                                for (let [key, value] of this.chapterLinks(more)) chapters.set(key, value)
+                            } finally {
+                                more.dispose()
+                            }
+                        }
+                    } else if (document.querySelector("div.f_left.paginator a[href]")) {
+                        let page = 1
+                        let maxPage = this.maxPage(document, 1)
+                        while (page < maxPage) {
+                            page++
+                            let more = new HtmlDocument(await this.getPage(`${this.baseUrl}/photos-index-page-${page}-aid-${id}.html?order=asc&mode=list`))
+                            try {
+                                for (let [key, value] of this.chapterLinks(more)) chapters.set(key, value)
+                                maxPage = Math.max(maxPage, this.maxPage(more, maxPage))
+                            } finally {
+                                more.dispose()
+                            }
+                        }
+                    }
+                    if (chapters.size === 0) throw 'Invalid chapter directory'
+                }
+                let tags = new Map()
+                if (isSeries && labels['章節']) tags.set('章節', [labels['章節']])
+                if (!isSeries && labels['頁數']) tags.set('頁數', [labels['頁數']])
+                if (labels['分類']) tags.set('分類', [labels['分類']])
+                let tagList = document.querySelectorAll("div.asTBcell.uwconn a.tagshow").filter((e) =>
+                    !e.attributes['data-chid'] && !/-aid-\d+/.test(e.attributes.href || '')
+                ).map((e) => e.text.trim()).filter(Boolean)
+                if (tagList.length > 0) {
+                    tags.set("標籤", tagList)
+                }
+                let description = document.querySelector("div.asTBcell.uwconn > p")
+                let uploader = document.querySelector("div.asTBcell.uwuinfo > a > p")
+
+                return new ComicDetails({
+                    id: id,
+                    title: title.text.trim(),
+                    cover: this.absoluteUrl(cover.attributes["src"]),
+                    chapters: chapters,
+                    tags: tags,
+                    description: description ? description.text.trim() : '',
+                    uploader: uploader ? uploader.text.trim() : '',
+                    url: `${this.baseUrl}/photos-index-page-1-aid-${id}.html`,
+                })
+            } finally {
                 document.dispose()
             }
-
-            return new ComicDetails({
-                id: id,
-                title: title,
-                cover: cover,
-                chapters: chapters,
-                tags: tags,
-                description: description,
-                uploader: uploader,
-            })
         },
         /**
          * [Optional] load thumbnails of a comic
@@ -798,29 +1039,44 @@ class Wnacg extends ComicSource {
          * @returns {Promise<{thumbnails: string[], next: string?}>} - `next` is next page token, null for no more
          */
         loadThumbnails: async (id, next) => {
-            next = next || '1'
-            let res = await Network.get(`${this.baseUrl}/photos-index-page-${next}-aid-${id}.html`, {});
-            if (res.status !== 200) {
-                throw `Invalid Status Code ${res.status}`
+            let target = String(id), page = 1
+            if (next) {
+                let token = String(next).match(/^(\d+):(\d+)$/)
+                if (token) {
+                    target = token[1]
+                    page = Number(token[2])
+                } else if (/^\d+$/.test(String(next))) {
+                    page = Number(next)
+                } else {
+                    throw 'Invalid thumbnail page token'
+                }
             }
-            let document = new HtmlDocument(res.body)
-            if (document.querySelector("#sr_pub")) {
+            let document = new HtmlDocument(await this.getPage(`${this.baseUrl}/photos-index-page-${page}-aid-${target}.html`))
+            try {
+                let thumbnails = document.querySelectorAll("div.pic_box.tb > a > img").map((e) =>
+                    this.absoluteUrl(e.attributes["src"])
+                )
+                if (!thumbnails.length) {
+                    if (document.querySelector("#sr_pub") && page === 1) {
+                        let firstChapter = this.chapterLinks(document).keys().next().value
+                        if (firstChapter && firstChapter !== target) {
+                            return await this.comic.loadThumbnails(firstChapter, null)
+                        }
+                        return { thumbnails: [], next: null }
+                    }
+                    let firstChapter = this.chapterLinks(document).keys().next().value
+                    if (firstChapter && firstChapter !== target && page === 1) {
+                        return await this.comic.loadThumbnails(firstChapter, null)
+                    }
+                    throw 'No thumbnails found on comic page'
+                }
+                let maxPage = this.maxPage(document, page)
+                return {
+                    thumbnails: thumbnails,
+                    next: page < maxPage ? `${target}:${page + 1}` : null,
+                }
+            } finally {
                 document.dispose()
-                return { thumbnails: [], next: null }
-            }
-            let thumbnails = document.querySelectorAll("div.pic_box.tb > a > img").map((e) => {
-                return 'https:' + e.attributes["src"]
-            })
-            next = (Number(next) + 1).toString()
-            let paginator = document.querySelector("div.f_left.paginator")
-            let pagesLink = paginator ? paginator.children : []
-            if (pagesLink.length === 0 || pagesLink[pagesLink.length - 1].classNames.includes("thispage")) {
-                next = null
-            }
-            document.dispose()
-            return {
-                thumbnails: thumbnails,
-                next: next
             }
         },
         /**
@@ -830,15 +1086,34 @@ class Wnacg extends ComicSource {
          * @returns {Promise<{images: string[]}>}
          */
         loadEp: async (comicId, epId) => {
-            let res = await Network.get(`${this.baseUrl}/photos-gallery-aid-${epId || comicId}.html`, {})
-            if (res.status !== 200) {
-                throw `Invalid Status Code ${res.status}`
+            let target = epId || comicId
+            let body = await this.getPage(`${this.baseUrl}/photos-gallery-aid-${target}.html`)
+            // Decode only string literals. Never execute the site's JavaScript.
+            let parseString = (value) => JSON.parse(value.replace(/[\u0000-\u001f]/g,
+                (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')))
+            let lines = Array.from(body.matchAll(/document\.writeln\(("(?:\\.|[^"\\])*")\);/g))
+            if (lines.length) body = lines.map((m) => parseString(m[1])).join('\n')
+            let list = body.match(/\bimglist\s*=\s*(\[[\s\S]*?\]);/)
+            if (list) {
+                let host = body.match(/\bfast_img_host\s*=\s*("(?:\\.|[^"\\])*")/)
+                host = host ? parseString(host[1]) : ''
+                let images = []
+                for (let m of list[1].matchAll(/\burl\s*:\s*(fast_img_host\s*\+\s*)?("(?:\\.|[^"\\])*")/g)) {
+                    let value = parseString(m[2])
+                    if (value.replace(/[?#].*$/, '') === '/themes/weitu/images/bg/shoucang.jpg') continue
+                    images.push(this.absoluteUrl((m[1] ? host : '') + value))
+                }
+                if (!images.length) throw 'No reading images found in gallery'
+                return { images: images }
             }
-            const regex = RegExp(String.raw`//[^"]+/[^"]+\.[^"]+`, 'g');
-            const matches = Array.from(res.body.matchAll(regex));
-            return {
-                images: matches.map((e) => 'https:' + e[0].substring(0, e[0].length - 1))
-            }
+            const regex = RegExp(String.raw`//[^"]+/[^"]+\.[^"]+`, 'g')
+            const matches = Array.from(body.matchAll(regex))
+            const images = matches
+                .map((e) => e[0].substring(0, e[0].length - 1))
+                .filter((u) => !u.includes('/themes/weitu/images/bg/shoucang.jpg'))
+                .map((u) => this.absoluteUrl(u))
+            if (!images.length) throw 'No reading images found in gallery'
+            return { images: images }
         },
         /**
          * [Optional] Handle tag click event
@@ -855,14 +1130,14 @@ class Wnacg extends ComicSource {
     }
 
     get settings() {
-        // 根据 Wnacg.domains 动态生成域名选项
-        let domainOptions = []
-        for (let i = 0; i < Wnacg.domains.length; i++) {
-            domainOptions.push({
-                value: String(i + 1),
-                text: Wnacg.domains[i]
-            })
-        }
+        // Venera reads settings once, before init. Keep persisted choices stable.
+        let domainOptions = [
+            { value: '0', text: 'Custom Domain' },
+            { value: '1', text: 'Domain 1' },
+            { value: '2', text: 'Domain 2' },
+            { value: '3', text: 'Domain 3' },
+            { value: '4', text: 'Domain 4' },
+        ]
 
         return {
             refreshDomains: {
@@ -882,25 +1157,41 @@ class Wnacg extends ComicSource {
                 options: domainOptions,
                 default: "1",
             },
+            domain0: {
+                title: "Custom Domain",
+                type: "input",
+                validator: String.raw`^(?!:\/\/)(?=.{1,253})([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`,
+                default: 'www.wnacg.com',
+            },
         }
     }
 
     translation = {
         'zh_CN': {
+            'All': '全部',
+            'All is a collection view; select a specific favorite folder': '全部是汇总视图，请选择具体收藏夹',
+            'Cannot delete the All collection view': '不能删除全部收藏汇总视图',
             'Refresh Domain List': '刷新域名列表',
             'Refresh': '刷新',
             'Refresh Domain List on Startup': '启动时刷新域名列表',
             'Domain Selection': '域名选择',
+            'Custom Domain': '自定义域名',
+            'Custom domain is not set': '未设置自定义域名',
             'Selected domain is unavailable': '所选域名不可用，请先刷新域名列表',
             'Day': '日',
             'Week': '周',
             'Month': '月',
         },
         'zh_TW': {
+            'All': '全部',
+            'All is a collection view; select a specific favorite folder': '全部是彙總檢視，請選擇具體收藏夾',
+            'Cannot delete the All collection view': '不能刪除全部收藏彙總檢視',
             'Refresh Domain List': '刷新域名列表',
             'Refresh': '刷新',
             'Refresh Domain List on Startup': '啟動時刷新域名列表',
             'Domain Selection': '域名選擇',
+            'Custom Domain': '自定義域名',
+            'Custom domain is not set': '未設置自定義域名',
             'Selected domain is unavailable': '所選域名不可用，請先刷新域名列表',
             'Day': '日',
             'Week': '周',
